@@ -19,7 +19,7 @@
 
 import { useSourcesStore } from "@/store/sources";
 import { getActiveMemoryView } from "@/services/memory/distillation";
-import { useAiProviderStore } from "@/store/aiProvider";
+import { useAiProviderStore, selectDraftProvider } from "@/store/aiProvider";
 import {
   useActionQueue,
   GMAIL_SEND_EXECUTOR_ID,
@@ -31,7 +31,7 @@ import {
   collectArchiveCandidates,
   SILENT_ARCHIVE_CONFIDENCE_THRESHOLD
 } from "@/services/drafting/archiveCandidates";
-import { draftReply } from "@/services/drafting/draftReply";
+import { draftWithProvider } from "@/services/drafting/route";
 import {
   getActiveCompanyBrainContext,
   getCompanyBrainResult,
@@ -80,7 +80,9 @@ export async function runMorningRun(onStage?: (label: string) => void): Promise<
   // reaches a prompt again, even though it stays visible (and
   // recoverable) in the raw ledger Settings shows.
   const memory = getActiveMemoryView();
-  const anthropicKey = useAiProviderStore.getState().anthropicKey;
+  const providerState = useAiProviderStore.getState();
+  const anthropicKey = providerState.anthropicKey;
+  const drafter = selectDraftProvider(providerState);
 
   // Stage · Detect opportunities (already run by syncGoogle → buildBriefing)
   // + Prioritize (buildBriefing already sorts high-priority-first).
@@ -114,15 +116,15 @@ export async function runMorningRun(onStage?: (label: string) => void): Promise<
     });
   }
 
-  if (anthropicKey) {
+  if (drafter) {
     const brainCtx = getActiveCompanyBrainContext();
     for (const candidate of candidates) {
       const brainResult = getCompanyBrainResult(candidate.customerEmail, brainCtx);
       const companyBrainSummary = isResolvedBrainResult(brainResult) ? renderCompanyBrainForPrompt(brainResult) : undefined;
       const before = Date.now();
-      const result = await draftReply(
+      const result = await draftWithProvider(
         { context: candidate, founderFirstName, intent: "follow-up", memory, companyBrainSummary },
-        anthropicKey
+        drafter
       );
       aiLatencyMs += Date.now() - before;
       if (!result.ok) {

@@ -7,7 +7,7 @@ import { MemoryDistillationCard } from "@/components/settings/MemoryDistillation
 import { MetricsCard } from "@/components/settings/MetricsCard";
 import { TimelineCard } from "@/components/settings/TimelineCard";
 import { BillingCard } from "@/components/settings/BillingCard";
-import { useAiProviderStore } from "@/store/aiProvider";
+import { useAiProviderStore, selectDraftProvider } from "@/store/aiProvider";
 import {
   AlertTriangle,
   Apple,
@@ -119,14 +119,15 @@ interface ProviderKeyRowProps {
   placeholder: string;
   /** Optional binding to the AI provider store — when set, the row
    *  persists keystrokes (debounced) and shows a "Saved" pill. */
-  storeBinding?: "anthropic";
+  storeBinding?: "anthropic" | "openai";
 }
 
 function ProviderKeyRow({ label, placeholder, storeBinding }: ProviderKeyRowProps) {
   const anthropicKey = useAiProviderStore((s) => s.anthropicKey);
+  const openaiKey = useAiProviderStore((s) => s.openaiKey);
   const saveKey = useAiProviderStore((s) => s.saveKey);
   const clearKey = useAiProviderStore((s) => s.clearKey);
-  const stored = storeBinding === "anthropic" ? anthropicKey : null;
+  const stored = storeBinding === "anthropic" ? anthropicKey : storeBinding === "openai" ? openaiKey : null;
   const [value, setValue] = useState<string>(stored ?? "");
   const [show, setShow] = useState(false);
 
@@ -243,6 +244,15 @@ export default function SettingsPage() {
 // ---------------------------------------------------------------------------
 
 function AiKeysCard() {
+  const anthropicKey = useAiProviderStore((s) => s.anthropicKey);
+  const openaiKey = useAiProviderStore((s) => s.openaiKey);
+  const openaiModel = useAiProviderStore((s) => s.openaiModel);
+  const preferred = useAiProviderStore((s) => s.preferredProvider);
+  const setPreferred = useAiProviderStore((s) => s.setPreferredProvider);
+  const setOpenAiModel = useAiProviderStore((s) => s.setOpenAiModel);
+  const [modelDraft, setModelDraft] = useState<string>(openaiModel);
+  const active = selectDraftProvider({ anthropicKey, openaiKey, openaiModel, preferredProvider: preferred });
+
   return (
     <section className="flex flex-col gap-3 rounded-2xl bg-white/[0.025] p-5">
       <header className="flex flex-col gap-1">
@@ -252,19 +262,70 @@ function AiKeysCard() {
           Bring your own provider keys
         </h2>
         <p className="text-[12.5px] leading-relaxed text-white/55">
-          Operator uses your own provider key for drafting and (later) briefing
-          narration. Keys live on this device only. Anthropic is wired today;
-          OpenAI and Google land later.
+          Operator uses your own provider key to draft replies. Keys live on
+          this device only. Anthropic and OpenAI both draft today; briefing
+          narration and delegation plans still use Anthropic.
         </p>
       </header>
+
       <ProviderKeyRow label="Anthropic" placeholder="sk-ant-…" storeBinding="anthropic" />
-      <p className="rounded-md bg-amber-500/[0.05] px-3 py-2 text-[11.5px] text-amber-200/85">
-        OpenAI and Google rows are visible for transparency but not wired yet.
-        Pasting a key there has no effect.
-      </p>
+      <ProviderKeyRow label="OpenAI" placeholder="sk-…" storeBinding="openai" />
+
+      <div className="flex flex-col gap-1">
+        <span className="font-mono text-[9.5px] uppercase tracking-[0.18em] text-white/40">OpenAI model</span>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            value={modelDraft}
+            onChange={(e) => setModelDraft(e.target.value)}
+            spellCheck={false}
+            autoComplete="off"
+            aria-label="OpenAI model"
+            className="no-drag flex-1 rounded-md border border-white/8 bg-white/[0.025] px-2 py-1.5 font-mono text-[12px] text-white placeholder:text-white/30 focus:border-accent/40 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => setOpenAiModel(modelDraft)}
+            disabled={modelDraft.trim() === openaiModel}
+            className="inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent/[0.08] px-2 py-1.5 text-[10.5px] text-accent transition hover:bg-accent/[0.15] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Save
+          </button>
+        </div>
+      </div>
+
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className="mb-1 font-mono text-[9.5px] uppercase tracking-[0.18em] text-white/40">Drafts use</legend>
+        <div role="radiogroup" aria-label="Drafting provider" className="inline-flex w-fit rounded-full bg-white/[0.04] p-0.5">
+          {(["anthropic", "openai"] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              role="radio"
+              aria-checked={preferred === p}
+              onClick={() => setPreferred(p)}
+              className={
+                preferred === p
+                  ? "rounded-full bg-white px-3 py-1 text-[11.5px] font-semibold text-black"
+                  : "rounded-full px-3 py-1 text-[11.5px] text-white/65 hover:text-white"
+              }
+            >
+              {p === "anthropic" ? "Anthropic" : "OpenAI"}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11.5px] text-white/45">
+          {active
+            ? `Drafting with ${active.provider === "openai" ? `OpenAI · ${active.model}` : "Anthropic · Claude Haiku"}${
+                active.provider !== preferred ? " (your preferred provider has no key yet)" : ""
+              }.`
+            : "No key saved yet. Drafts stay off until you add one."}
+        </p>
+      </fieldset>
+
       <div className="flex flex-col gap-1 opacity-60">
-        <ProviderKeyRow label="OpenAI" placeholder="sk-…" />
         <ProviderKeyRow label="Google" placeholder="AIza…" />
+        <p className="text-[11px] text-white/40">Google isn't wired yet. Pasting a key there has no effect.</p>
       </div>
     </section>
   );

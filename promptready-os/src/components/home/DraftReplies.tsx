@@ -9,7 +9,7 @@
  * editable subject/body, Copy.
  *
  * Honest fallbacks:
- *  * No Anthropic key → CTA pointing at Settings → AI Keys.
+ *  * No AI key (Anthropic or OpenAI) → CTA pointing at Settings → AI Keys.
  *  * Per-draft errors render inline; other drafts still succeed.
  *  * Send failures render with the message + a generic Retry.
  */
@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Loader, RefreshCw } from "lucide-react";
 import { useSourcesStore } from "@/store/sources";
-import { useAiProviderStore } from "@/store/aiProvider";
+import { useAiProviderStore, selectDraftProvider } from "@/store/aiProvider";
 import { useOperatorMemoryStore } from "@/store/operatorMemory";
 import { getActiveMemoryView } from "@/services/memory/distillation";
 import {
@@ -28,7 +28,7 @@ import {
   renderCompanyBrainForPrompt
 } from "@/services/companyBrain/retrieve";
 import { useCompanyBrainPanelStore } from "@/store/companyBrainPanel";
-import { draftReply } from "@/services/drafting/draftReply";
+import { draftWithProvider } from "@/services/drafting/route";
 import {
   collectCandidates,
   readFounderName,
@@ -51,6 +51,14 @@ type DraftState =
 export function DraftReplies() {
   const snapshot = useSourcesStore((s) => s.snapshot);
   const anthropicKey = useAiProviderStore((s) => s.anthropicKey);
+  const openaiKey = useAiProviderStore((s) => s.openaiKey);
+  const openaiModel = useAiProviderStore((s) => s.openaiModel);
+  const preferredProvider = useAiProviderStore((s) => s.preferredProvider);
+  const drafter = useMemo(
+    () => selectDraftProvider({ anthropicKey, openaiKey, openaiModel, preferredProvider }),
+    [anthropicKey, openaiKey, openaiModel, preferredProvider]
+  );
+  const hasKey = drafter !== null;
   const memory = useOperatorMemoryStore((s) => s.memory);
   const [drafts, setDrafts] = useState<Record<string, DraftState>>({});
   const [busy, setBusy] = useState(false);
@@ -119,7 +127,7 @@ export function DraftReplies() {
   // of whether the pipeline or this manual path produced the draft.
   const draftSpecific = useCallback(
     async (list: CustomerCandidate[]) => {
-      if (!anthropicKey || list.length === 0) return;
+      if (!drafter || list.length === 0) return;
       setBusy(true);
       setDrafts((d) => {
         const next = { ...d };
@@ -134,9 +142,9 @@ export function DraftReplies() {
       for (const c of list) {
         const brainResult = getCompanyBrainResult(c.customerEmail, brainCtx);
         const companyBrainSummary = isResolvedBrainResult(brainResult) ? renderCompanyBrainForPrompt(brainResult) : undefined;
-        const result = await draftReply(
+        const result = await draftWithProvider(
           { context: c, founderFirstName, intent: "follow-up", memory: activeMemory, companyBrainSummary },
-          anthropicKey
+          drafter
         );
         if (result.ok) {
           const actionId = `${GMAIL_SEND_EXECUTOR_ID}:${c.customerEmail}`;
@@ -163,7 +171,7 @@ export function DraftReplies() {
       }
       setBusy(false);
     },
-    [anthropicKey, founderFirstName, prepare]
+    [drafter, founderFirstName, prepare]
   );
 
   const draftAll = useCallback(() => draftSpecific(batch), [draftSpecific, batch]);
@@ -200,7 +208,7 @@ export function DraftReplies() {
             }
           }
         ]);
-      } else if (anthropicKey) {
+      } else if (hasKey) {
         missing.push(c);
       }
     }
@@ -215,7 +223,7 @@ export function DraftReplies() {
       });
     }
     if (missing.length > 0) void draftSpecific(missing);
-  }, [batch, drafts, queueItems, anthropicKey, draftSpecific]);
+  }, [batch, drafts, queueItems, hasKey, draftSpecific]);
 
   if (candidates.length === 0) return null;
 
@@ -245,8 +253,8 @@ export function DraftReplies() {
           <button
             type="button"
             onClick={draftAll}
-            disabled={busy || !anthropicKey}
-            title={anthropicKey ? "Re-draft all replies" : "Add an Anthropic API key in Settings to enable drafts."}
+            disabled={busy || !hasKey}
+            title={hasKey ? "Re-draft all replies" : "Add an Anthropic or OpenAI key in Settings to enable drafts."}
             aria-label="Re-draft replies"
             className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.06] text-white/70 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -255,10 +263,10 @@ export function DraftReplies() {
         </div>
       </header>
 
-      {!anthropicKey && (
+      {!hasKey && (
         <div className="rounded-lg bg-amber-500/[0.06] px-3 py-2 text-[12.5px] text-amber-200/85">
           The deterministic engine surfaced these customers. To generate replies,
-          add an Anthropic API key in{" "}
+          add an Anthropic or OpenAI key in{" "}
           <Link to="/settings" className="underline-offset-2 hover:underline">
             Settings → AI Keys
           </Link>
