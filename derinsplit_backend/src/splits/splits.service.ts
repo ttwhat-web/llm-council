@@ -110,7 +110,11 @@ export class SplitsService {
   // ────────────────────────────────────────────────────────────────────
 
   async joinSplit(splitId: string, userId: string, dto: JoinSplitDto) {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Lock the split row first so the remaining-ml check below and the
+      // increment happen under the same lock: two buyers racing for the
+      // last 10 ml can never both pass the check.
+      await this.lockSplit(tx, splitId);
       const split = await tx.split.findUnique({ where: { id: splitId } });
       if (!split) throw new NotFoundException('split not found');
       if (split.status !== SplitStatus.open) {
@@ -123,12 +127,11 @@ export class SplitsService {
       }
       const remaining = split.totalVolumeMl - split.filledMl;
       if (dto.amountMl > remaining) {
-        // graceful path → enqueue waitlist
+        // graceful path → enqueue waitlist. Return instead of throwing so
+        // the transaction COMMITS the waitlist entry; the 409 is raised
+        // after commit (throwing here used to roll the entry back).
         await this.joinWaitlistTx(tx, splitId, userId, dto.amountMl);
-        throw new ConflictException({
-          message: 'split is full — added to waitlist',
-          remaining,
-        });
+        return { waitlisted: true as const, remaining };
       }
 
       const totalPrice = split.pricePerMl.mul(dto.amountMl);
@@ -211,6 +214,18 @@ export class SplitsService {
 
       return { request, split: finalSplit };
     });
+    if ('waitlisted' in result) {
+      throw new ConflictException({
+        message: 'split is full — added to waitlist',
+        remaining: result.remaining,
+      });
+    }
+    return result;
+  }
+
+  /** Row lock on a split for the rest of the transaction. */
+  private async lockSplit(tx: Prisma.TransactionClient, splitId: string) {
+    await tx.$queryRaw`SELECT "id" FROM "Split" WHERE "id" = ${splitId} FOR UPDATE`;
   }
 
   // ────────────────────────────────────────────────────────────────────
@@ -222,6 +237,7 @@ export class SplitsService {
       throw new BadRequestException('confirmText must be "ŞİŞE"');
     }
     return this.prisma.$transaction(async (tx) => {
+      await this.lockSplit(tx, splitId);
       const split = await tx.split.findUnique({ where: { id: splitId } });
       if (!split) throw new NotFoundException('split not found');
       if (!split.hasBottleLeft) {
@@ -299,9 +315,11 @@ export class SplitsService {
   // ────────────────────────────────────────────────────────────────────
 
   async joinWaitlist(splitId: string, userId: string, amountMl: number) {
-    return this.prisma.$transaction((tx) =>
-      this.joinWaitlistTx(tx, splitId, userId, amountMl),
-    );
+    return this.prisma.$transaction(async (tx) => {
+      // Same lock as joinSplit so waitlist positions stay unique.
+      await this.lockSplit(tx, splitId);
+      return this.joinWaitlistTx(tx, splitId, userId, amountMl);
+    });
   }
 
   private async joinWaitlistTx(
